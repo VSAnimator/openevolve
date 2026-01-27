@@ -58,6 +58,29 @@ async def run_iteration_with_shared_db(
         island_top_programs = database.get_top_programs(5, island_idx=parent_island)
         island_previous_programs = database.get_top_programs(3, island_idx=parent_island)
 
+        # Extract static examples if available (for KernelBench integration)
+        static_examples = None
+        try:
+            # Try to import from evolve.py if available (for KernelBench integration)
+            import sys
+            from pathlib import Path
+            # Look for evolve.py in parent directories
+            current_file = Path(__file__).resolve()
+            root_dir = current_file.parent.parent.parent.parent
+            evolve_path = root_dir / "evolve.py"
+            if evolve_path.exists():
+                # Import the function dynamically
+                import importlib.util
+                spec = importlib.util.spec_from_file_location("evolve", evolve_path)
+                if spec and spec.loader:
+                    evolve_module = importlib.util.module_from_spec(spec)
+                    spec.loader.exec_module(evolve_module)
+                    if hasattr(evolve_module, 'extract_static_examples'):
+                        static_examples = evolve_module.extract_static_examples()
+        except Exception as e:
+            logger.debug(f"Could not extract static examples: {e}")
+            static_examples = None
+
         # Build prompt
         prompt = prompt_sampler.build_prompt(
             current_program=parent.code,
@@ -71,6 +94,7 @@ async def run_iteration_with_shared_db(
             diff_based_evolution=config.diff_based_evolution,
             program_artifacts=parent_artifacts if parent_artifacts else None,
             feature_dimensions=database.config.feature_dimensions,
+            static_examples=static_examples,
         )
 
         result = Result(parent=parent)

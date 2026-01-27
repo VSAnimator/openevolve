@@ -62,6 +62,7 @@ class PromptSampler:
         template_key: Optional[str] = None,
         program_artifacts: Optional[Dict[str, Union[str, bytes]]] = None,
         feature_dimensions: Optional[List[str]] = None,
+        static_examples: Optional[List[str]] = None,  # NEW: Static examples from system prompt
         **kwargs: Any,
     ) -> Dict[str, str]:
         """
@@ -117,7 +118,7 @@ class PromptSampler:
 
         # Format evolution history
         evolution_history = self._format_evolution_history(
-            previous_programs, top_programs, inspirations, language, feature_dimensions
+            previous_programs, top_programs, inspirations, language, feature_dimensions, static_examples
         )
 
         # Format artifacts section if enabled and available
@@ -234,14 +235,26 @@ class PromptSampler:
         inspirations: List[Dict[str, Any]],
         language: str,
         feature_dimensions: Optional[List[str]] = None,
+        static_examples: Optional[List[str]] = None,
     ) -> str:
-        """Format the evolution history for the prompt"""
+        """
+        Format the evolution history for the prompt.
+        
+        Always provides exactly 3 full code examples using 1:1:1 distribution:
+        - 1 top program
+        - 1 diverse program  
+        - 1 inspiration
+        
+        If fewer than 3 evolution examples are available, fills remaining slots with static examples.
+        """
+        TARGET_TOTAL = 3  # Always exactly 3 examples
+        
         # Get templates
         history_template = self.template_manager.get_template("evolution_history")
         previous_attempt_template = self.template_manager.get_template("previous_attempt")
         top_program_template = self.template_manager.get_template("top_program")
 
-        # Format previous attempts (most recent first)
+        # Format previous attempts (most recent first) - these are summaries, not full code examples
         previous_attempts_str = ""
         selected_previous = previous_programs[-min(3, len(previous_programs)) :]
 
@@ -304,82 +317,86 @@ class PromptSampler:
                 + "\n\n"
             )
 
-        # Format top programs
+        # Determine how many evolution examples we have available
+        available_top = min(1, len(top_programs))  # Always use 1 for 1:1:1
+        available_diverse = 0
+        if len(top_programs) > available_top:
+            available_diverse = min(1, len(top_programs) - available_top)  # Always use 1 for 1:1:1
+        available_inspirations = min(1, len(inspirations))  # Always use 1 for 1:1:1
+        
+        total_evolution = available_top + available_diverse + available_inspirations
+        
+        # Calculate how many static examples to include
+        num_static_needed = max(0, TARGET_TOTAL - total_evolution)
+        
+        # Format static examples if needed
+        static_examples_str = ""
+        if static_examples and num_static_needed > 0:
+            static_examples_to_include = static_examples[:num_static_needed]
+            static_examples_str = "\n\n## Static Examples (Seed)\n\n"
+            for i, example in enumerate(static_examples_to_include, 1):
+                static_examples_str += f"### Seed Example {i}\n{example}\n\n---\n\n"
+
+        # Format top programs - exactly 1 for 1:1:1 distribution
         top_programs_str = ""
-        selected_top = top_programs[: min(self.config.num_top_programs, len(top_programs))]
-
-        for i, program in enumerate(selected_top):
-            # Use the full program code
-            program_code = program.get("code", "")
-
-            # Calculate fitness score (prefers combined_score, excludes feature dimensions)
-            score = get_fitness_score(program.get("metrics", {}), feature_dimensions or [])
-
-            # Extract key features (this could be more sophisticated)
-            key_features = program.get("key_features", [])
-            if not key_features:
-                key_features = []
-                for name, value in program.get("metrics", {}).items():
-                    if isinstance(value, (int, float)):
-                        try:
-                            key_features.append(self.template_manager.get_fragment("top_program_metrics_prefix") + f" {name} ({value:.4f})")
-                        except (ValueError, TypeError):
+        if available_top > 0:
+            selected_top = top_programs[:1]  # Always 1 for 1:1:1
+            
+            for i, program in enumerate(selected_top):
+                program_code = program.get("code", "")
+                score = get_fitness_score(program.get("metrics", {}), feature_dimensions or [])
+                
+                key_features = program.get("key_features", [])
+                if not key_features:
+                    key_features = []
+                    for name, value in program.get("metrics", {}).items():
+                        if isinstance(value, (int, float)):
+                            try:
+                                key_features.append(self.template_manager.get_fragment("top_program_metrics_prefix") + f" {name} ({value:.4f})")
+                            except (ValueError, TypeError):
+                                key_features.append(self.template_manager.get_fragment("top_program_metrics_prefix") + f" {name} ({value})")
+                        else:
                             key_features.append(self.template_manager.get_fragment("top_program_metrics_prefix") + f" {name} ({value})")
-                    else:
-                        key_features.append(self.template_manager.get_fragment("top_program_metrics_prefix") + f" {name} ({value})")
-
-            key_features_str = ", ".join(key_features)
-
-            top_programs_str += (
-                top_program_template.format(
-                    program_number=i + 1,
-                    score=f"{score:.4f}",
-                    language=language,
-                    program_snippet=program_code,
-                    key_features=key_features_str,
+                
+                key_features_str = ", ".join(key_features)
+                
+                top_programs_str += (
+                    top_program_template.format(
+                        program_number=1,
+                        score=f"{score:.4f}",
+                        language=language,
+                        program_snippet=program_code,
+                        key_features=key_features_str,
+                    )
+                    + "\n\n"
                 )
-                + "\n\n"
-            )
 
-        # Format diverse programs using num_diverse_programs config
+        # Format diverse programs - exactly 1 for 1:1:1 distribution
         diverse_programs_str = ""
-        if (
-            self.config.num_diverse_programs > 0
-            and len(top_programs) > self.config.num_top_programs
-        ):
-            # Skip the top programs we already included
-            remaining_programs = top_programs[self.config.num_top_programs :]
-
-            # Sample diverse programs from the remaining
-            num_diverse = min(self.config.num_diverse_programs, len(remaining_programs))
-            if num_diverse > 0:
-                # Use random sampling to get diverse programs
-                diverse_programs = random.sample(remaining_programs, num_diverse)
-
+        if available_diverse > 0:
+            remaining_programs = top_programs[available_top:]
+            if remaining_programs:
+                # Sample 1 diverse program
+                diverse_programs = random.sample(remaining_programs, min(1, len(remaining_programs)))
+                
                 diverse_programs_str += "\n\n## " + self.template_manager.get_fragment("diverse_programs_title") + "\n\n"
-
+                
                 for i, program in enumerate(diverse_programs):
-                    # Use the full program code
                     program_code = program.get("code", "")
-
-                    # Calculate fitness score (prefers combined_score, excludes feature dimensions)
                     score = get_fitness_score(program.get("metrics", {}), feature_dimensions or [])
-
-                    # Extract key features
+                    
                     key_features = program.get("key_features", [])
                     if not key_features:
                         key_features = [
                             self.template_manager.get_fragment("diverse_program_metrics_prefix") + f" {name}"
-                            for name in list(program.get("metrics", {}).keys())[
-                                :2
-                            ]  # Just first 2 metrics
+                            for name in list(program.get("metrics", {}).keys())[:2]
                         ]
-
+                    
                     key_features_str = ", ".join(key_features)
-
+                    
                     diverse_programs_str += (
                         top_program_template.format(
-                            program_number=f"D{i + 1}",
+                            program_number="D1",
                             score=f"{score:.4f}",
                             language=language,
                             program_snippet=program_code,
@@ -391,15 +408,18 @@ class PromptSampler:
         # Combine top and diverse programs
         combined_programs_str = top_programs_str + diverse_programs_str
 
-        # Format inspirations section
-        inspirations_section_str = self._format_inspirations_section(
-            inspirations, language, feature_dimensions
-        )
+        # Format inspirations section - exactly 1 for 1:1:1 distribution
+        inspirations_section_str = ""
+        if available_inspirations > 0:
+            inspirations_to_include = inspirations[:1]  # Always 1 for 1:1:1
+            inspirations_section_str = self._format_inspirations_section(
+                inspirations_to_include, language, feature_dimensions
+            )
 
-        # Combine into full history
+        # Combine into full history - add static examples at the beginning if needed
         return history_template.format(
             previous_attempts=previous_attempts_str.strip(),
-            top_programs=combined_programs_str.strip(),
+            top_programs=(static_examples_str + combined_programs_str).strip(),
             inspirations_section=inspirations_section_str,
         )
 
