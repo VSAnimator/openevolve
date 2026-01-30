@@ -37,6 +37,7 @@ def run_evolution(
     iterations: Optional[int] = None,
     output_dir: Optional[str] = None,
     cleanup: bool = True,
+    target_score: Optional[float] = None,
 ) -> EvolutionResult:
     """
     Run evolution with flexible inputs - the main library API
@@ -56,6 +57,7 @@ def run_evolution(
         iterations: Number of iterations (overrides config)
         output_dir: Output directory (None for temp directory)
         cleanup: If True, clean up temp files after evolution
+        target_score: Target score to reach (stops evolution when achieved)
 
     Returns:
         EvolutionResult with best program and metrics
@@ -90,7 +92,7 @@ def run_evolution(
         )
     """
     return asyncio.run(
-        _run_evolution_async(initial_program, evaluator, config, iterations, output_dir, cleanup)
+        _run_evolution_async(initial_program, evaluator, config, iterations, output_dir, cleanup, target_score)
     )
 
 
@@ -101,6 +103,7 @@ async def _run_evolution_async(
     iterations: Optional[int],
     output_dir: Optional[str],
     cleanup: bool,
+    target_score: Optional[float],
 ) -> EvolutionResult:
     """Async implementation of run_evolution"""
 
@@ -149,7 +152,7 @@ async def _run_evolution_async(
             output_dir=actual_output_dir,
         )
 
-        best_program = await controller.run(iterations=iterations)
+        best_program = await controller.run(iterations=iterations, target_score=target_score)
 
         # Prepare result
         best_score = 0.0

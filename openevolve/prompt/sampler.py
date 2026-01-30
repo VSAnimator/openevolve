@@ -107,6 +107,18 @@ class PromptSampler:
             # If system_message is a template name rather than content, get the template
             if system_message in self.template_manager.templates:
                 system_message = self.template_manager.get_template(system_message)
+        
+        # Strip static examples from system message after iteration 3
+        # Keep examples for iterations 1-3, remove for iteration 4+
+        if evolution_round >= 4:
+            import re
+            # Remove the IN-CONTEXT EXAMPLES section
+            system_message = re.sub(
+                r'=== IN-CONTEXT EXAMPLES ===.*?(?==== OUTPUT FORMAT ===)',
+                '',
+                system_message,
+                flags=re.DOTALL
+            )
 
         # Format metrics
         metrics_str = self._format_metrics(program_metrics)
@@ -330,12 +342,15 @@ class PromptSampler:
         num_static_needed = max(0, TARGET_TOTAL - total_evolution)
         
         # Format static examples if needed
+        # NOTE: Static examples are now handled at the system message level
+        # (included for iterations 1-3, stripped for iteration 4+)
+        # This dynamic injection is disabled to avoid duplication
         static_examples_str = ""
-        if static_examples and num_static_needed > 0:
-            static_examples_to_include = static_examples[:num_static_needed]
-            static_examples_str = "\n\n## Static Examples (Seed)\n\n"
-            for i, example in enumerate(static_examples_to_include, 1):
-                static_examples_str += f"### Seed Example {i}\n{example}\n\n---\n\n"
+        # if static_examples and num_static_needed > 0:
+        #     static_examples_to_include = static_examples[:num_static_needed]
+        #     static_examples_str = "\n\n## Static Examples (Seed)\n\n"
+        #     for i, example in enumerate(static_examples_to_include, 1):
+        #         static_examples_str += f"### Seed Example {i}\n{example}\n\n---\n\n"
 
         # Format top programs - exactly 1 for 1:1:1 distribution
         top_programs_str = ""
@@ -416,10 +431,11 @@ class PromptSampler:
                 inspirations_to_include, language, feature_dimensions
             )
 
-        # Combine into full history - add static examples at the beginning if needed
+        # Combine into full history
+        # Note: static examples are now handled at system message level (iterations 1-3 only)
         return history_template.format(
             previous_attempts=previous_attempts_str.strip(),
-            top_programs=(static_examples_str + combined_programs_str).strip(),
+            top_programs=combined_programs_str.strip(),
             inspirations_section=inspirations_section_str,
         )
 
