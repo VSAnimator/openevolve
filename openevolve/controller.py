@@ -434,25 +434,24 @@ class OpenEvolve:
             with open(best_program_path, "w") as f:
                 f.write(best_program.code)
 
-            # Save metrics
+            # Save metrics and implementation_plan (for static seed example reuse)
+            best_program_info = {
+                "id": best_program.id,
+                "generation": best_program.generation,
+                "iteration": best_program.iteration_found,
+                "current_iteration": iteration,
+                "metrics": best_program.metrics,
+                "language": best_program.language,
+                "timestamp": best_program.timestamp,
+                "saved_at": time.time(),
+            }
+            if best_program.metadata.get("implementation_plan"):
+                best_program_info["implementation_plan"] = best_program.metadata["implementation_plan"]
             best_program_info_path = os.path.join(checkpoint_path, "best_program_info.json")
             with open(best_program_info_path, "w") as f:
                 import json
 
-                json.dump(
-                    {
-                        "id": best_program.id,
-                        "generation": best_program.generation,
-                        "iteration": best_program.iteration_found,
-                        "current_iteration": iteration,
-                        "metrics": best_program.metrics,
-                        "language": best_program.language,
-                        "timestamp": best_program.timestamp,
-                        "saved_at": time.time(),
-                    },
-                    f,
-                    indent=2,
-                )
+                json.dump(best_program_info, f, indent=2)
 
             logger.info(
                 f"Saved best program at checkpoint {iteration} with metrics: "

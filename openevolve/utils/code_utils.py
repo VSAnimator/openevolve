@@ -92,6 +92,94 @@ def extract_diffs(
     return [(match[0].rstrip(), match[1].rstrip()) for match in diff_blocks]
 
 
+def _strip_language_line_from_code(code: str, language: str) -> str:
+    """
+    Remove leading lines that are the language identifier or markdown code fences.
+    LLMs sometimes output ```\\npython\\nimport ... so the first captured line is 'python',
+    or nested fences so we capture "```python\\npython\\nimport...".
+    """
+    if not code:
+        return code
+    lines = code.split("\n")
+    while lines:
+        line = lines[0].strip()
+        # Drop empty lines
+        if not line:
+            lines.pop(0)
+            continue
+        # Drop line that is exactly the language name (e.g. 'python')
+        if language and line.lower() == language.lower():
+            lines.pop(0)
+            continue
+        # Drop markdown code fence lines (``` or ```python etc.)
+        if line.startswith("```"):
+            lines.pop(0)
+            continue
+        break
+    return "\n".join(lines).strip()
+
+
+def _strip_trailing_list_markers(text: str) -> str:
+    """
+    Remove trailing hanging list markers (e.g. '\\n\\n2.' or ' 3.') from plan text.
+    LLMs sometimes output numbered list intros like '1. ... 2.' with no content after '2.'.
+    """
+    if not text or not text.strip():
+        return text
+    # Strip trailing newlines + optional space + 1-2 digit number + period (list item with no content)
+    return re.sub(r"\s*\n+\s*\d{1,2}\.\s*$", "", text).strip()
+
+
+def parse_implementation_plan_and_code(
+    llm_response: str, language: str = "python"
+) -> Tuple[Optional[str], Optional[str]]:
+    """
+    Extract Implementation Plan and Solution Code from an LLM response.
+    Used when the prompt asks for "Implementation Plan:" then "Solution Code:" (e.g. for
+    static seed example format). Backward compatible: if no plan section, returns (None, code).
+
+    Args:
+        llm_response: Response from the LLM
+        language: Programming language for code block
+
+    Returns:
+        (implementation_plan or None, code or None)
+    """
+    plan: Optional[str] = None
+    code: Optional[str] = None
+
+    # Try to find "Implementation Plan:" ... "Solution Code:" ... code block
+    plan_marker = re.compile(r"Implementation Plan\s*:\s*", re.IGNORECASE)
+    solution_marker = re.compile(r"Solution Code\s*:\s*", re.IGNORECASE)
+
+    plan_match = plan_marker.search(llm_response)
+    solution_match = solution_marker.search(llm_response)
+
+    if plan_match and solution_match and plan_match.end() < solution_match.start():
+        plan = llm_response[plan_match.end() : solution_match.start()].strip()
+        plan = _strip_trailing_list_markers(plan)
+    if solution_match:
+        after_solution = llm_response[solution_match.end() :].strip()
+        # Code block after Solution Code: require newline after ``` so we don't capture "python" as code
+        code_block_pattern = r"```(?:" + re.escape(language) + r")?\s*\n(.*?)```"
+        code_matches = re.findall(code_block_pattern, after_solution, re.DOTALL)
+        if code_matches:
+            code = code_matches[0].strip()
+        if not code:
+            code_block_pattern = r"```\s*\n?(.*?)```"
+            code_matches = re.findall(code_block_pattern, after_solution, re.DOTALL)
+            if code_matches:
+                code = code_matches[0].strip()
+        if code:
+            code = _strip_language_line_from_code(code, language)
+
+    if code is None:
+        code = parse_full_rewrite(llm_response, language)
+    if code:
+        code = _strip_language_line_from_code(code, language)
+    return (plan if plan else None, code)
+
+
 def parse_full_rewrite(llm_response: str, language: str = "python") -> Optional[str]:
     """
     Extract a full rewrite from an LLM response
@@ -103,18 +191,20 @@ def parse_full_rewrite(llm_response: str, language: str = "python") -> Optional[
     Returns:
         Extracted code or None if not found
     """
-    code_block_pattern = r"```" + language + r"\n(.*?)```"
+    code_block_pattern = r"```" + re.escape(language) + r"\s*\n(.*?)```"
     matches = re.findall(code_block_pattern, llm_response, re.DOTALL)
 
     if matches:
-        return matches[0].strip()
+        code = matches[0].strip()
+        return _strip_language_line_from_code(code, language)
 
-    # Fallback to any code block
-    code_block_pattern = r"```(.*?)```"
+    # Fallback to any code block (capture after optional ```lang - may include "python" as first line)
+    code_block_pattern = r"```\s*\n?(.*?)```"
     matches = re.findall(code_block_pattern, llm_response, re.DOTALL)
 
     if matches:
-        return matches[0].strip()
+        code = matches[0].strip()
+        return _strip_language_line_from_code(code, language)
 
     # Fallback to plain text
     return llm_response

@@ -224,6 +224,7 @@ def _run_iteration_worker(
             return SerializableResult(error="LLM returned None response", iteration=iteration)
 
         # Parse response based on evolution mode
+        parsed_plan: Optional[str] = None
         if _worker_config.diff_based_evolution:
             from openevolve.utils.code_utils import apply_diff, extract_diffs, format_diff_summary
 
@@ -236,9 +237,11 @@ def _run_iteration_worker(
             child_code = apply_diff(parent.code, llm_response, _worker_config.diff_pattern)
             changes_summary = format_diff_summary(diff_blocks)
         else:
-            from openevolve.utils.code_utils import parse_full_rewrite
+            from openevolve.utils.code_utils import parse_implementation_plan_and_code
 
-            new_code = parse_full_rewrite(llm_response, _worker_config.language)
+            parsed_plan, new_code = parse_implementation_plan_and_code(
+                llm_response, _worker_config.language
+            )
             if not new_code:
                 return SerializableResult(
                     error=f"No valid code found in response", iteration=iteration
@@ -263,6 +266,15 @@ def _run_iteration_worker(
         # Get artifacts
         artifacts = _worker_evaluator.get_pending_artifacts(child_id)
 
+        # Build metadata (include implementation_plan when present for seed example reuse)
+        child_metadata = {
+            "changes": changes_summary,
+            "parent_metrics": parent.metrics,
+            "island": parent_island,
+        }
+        if not _worker_config.diff_based_evolution and parsed_plan and parsed_plan.strip():
+            child_metadata["implementation_plan"] = parsed_plan.strip()
+
         # Create child program
         child_program = Program(
             id=child_id,
@@ -272,11 +284,7 @@ def _run_iteration_worker(
             generation=parent.generation + 1,
             metrics=child_metrics,
             iteration_found=iteration,
-            metadata={
-                "changes": changes_summary,
-                "parent_metrics": parent.metrics,
-                "island": parent_island,
-            },
+            metadata=child_metadata,
         )
 
         iteration_time = time.time() - iteration_start

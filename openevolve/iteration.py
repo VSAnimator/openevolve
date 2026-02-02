@@ -4,6 +4,7 @@ import uuid
 import logging
 import time
 from dataclasses import dataclass
+from typing import Optional
 
 from openevolve.database import Program, ProgramDatabase
 from openevolve.config import Config
@@ -14,7 +15,7 @@ from openevolve.utils.code_utils import (
     apply_diff,
     extract_diffs,
     format_diff_summary,
-    parse_full_rewrite,
+    parse_implementation_plan_and_code,
 )
 
 
@@ -107,6 +108,7 @@ async def run_iteration_with_shared_db(
         )
 
         # Parse the response
+        parsed_plan: Optional[str] = None  # Set in full-rewrite path for seed example reuse
         if config.diff_based_evolution:
             diff_blocks = extract_diffs(llm_response, config.diff_pattern)
 
@@ -118,8 +120,10 @@ async def run_iteration_with_shared_db(
             child_code = apply_diff(parent.code, llm_response, config.diff_pattern)
             changes_summary = format_diff_summary(diff_blocks)
         else:
-            # Parse full rewrite
-            new_code = parse_full_rewrite(llm_response, config.language)
+            # Parse Implementation Plan + Solution Code (or fallback to code only)
+            parsed_plan, new_code = parse_implementation_plan_and_code(
+                llm_response, config.language
+            )
 
             if not new_code:
                 logger.warning(f"Iteration {iteration+1}: No valid code found in response")
@@ -146,6 +150,14 @@ async def run_iteration_with_shared_db(
         # Set template_key of Prompts
         template_key = "full_rewrite_user" if not config.diff_based_evolution else "diff_user"
 
+        # Build metadata (include implementation_plan when present for seed example reuse)
+        child_metadata = {
+            "changes": changes_summary,
+            "parent_metrics": parent.metrics,
+        }
+        if not config.diff_based_evolution and parsed_plan and parsed_plan.strip():
+            child_metadata["implementation_plan"] = parsed_plan.strip()
+
         # Create a child program
         result.child_program = Program(
             id=child_id,
@@ -155,10 +167,7 @@ async def run_iteration_with_shared_db(
             generation=parent.generation + 1,
             metrics=result.child_metrics,
             iteration_found=iteration,
-            metadata={
-                "changes": changes_summary,
-                "parent_metrics": parent.metrics,
-            },
+            metadata=child_metadata,
             prompts=(
                 {
                     template_key: {

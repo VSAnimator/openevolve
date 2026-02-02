@@ -7,3 +7,5 @@
 {top_programs}
 
 {inspirations_section}
+
+{static_examples_section}

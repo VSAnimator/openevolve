@@ -108,9 +108,15 @@ class PromptSampler:
             if system_message in self.template_manager.templates:
                 system_message = self.template_manager.get_template(system_message)
         
-        # Strip static examples from system message only when explicitly configured
+        # IN-CONTEXT EXAMPLES are never dropped by default. Only strip when explicitly set
+        # via --strip-static-examples-after N (N >= 1); default is None = never strip.
         strip_after = getattr(self.config, 'strip_static_examples_after', None)
-        if strip_after is not None and evolution_round >= strip_after:
+        if (
+            strip_after is not None
+            and isinstance(strip_after, int)
+            and strip_after >= 1
+            and evolution_round >= strip_after
+        ):
             import re
             # Remove the IN-CONTEXT EXAMPLES section
             system_message = re.sub(
@@ -128,9 +134,15 @@ class PromptSampler:
             current_program, parent_program, program_metrics, previous_programs, feature_dimensions
         )
 
-        # Format evolution history
+        # Format evolution history (pass evolution_round so seed examples only join pool when stripped)
         evolution_history = self._format_evolution_history(
-            previous_programs, top_programs, inspirations, language, feature_dimensions, static_examples
+            previous_programs,
+            top_programs,
+            inspirations,
+            language,
+            feature_dimensions,
+            static_examples,
+            evolution_round=evolution_round,
         )
 
         # Format artifacts section if enabled and available
@@ -248,16 +260,19 @@ class PromptSampler:
         language: str,
         feature_dimensions: Optional[List[str]] = None,
         static_examples: Optional[List[str]] = None,
+        evolution_round: int = 0,
     ) -> str:
         """
         Format the evolution history for the prompt.
-        
+
         Always provides exactly 3 full code examples using 1:1:1 distribution:
         - 1 top program
-        - 1 diverse program  
+        - 1 diverse program
         - 1 inspiration
-        
-        If fewer than 3 evolution examples are available, fills remaining slots with static examples.
+
+        Seed/static examples are only added to this pool when strip_static_examples_after
+        is set and evolution_round >= that value (same time they are stripped from the
+        system prompt). By default (strip not set) seed examples are never added here.
         """
         TARGET_TOTAL = 3  # Always exactly 3 examples
         
@@ -338,19 +353,26 @@ class PromptSampler:
         
         total_evolution = available_top + available_diverse + available_inspirations
         
-        # Calculate how many static examples to include
+        # Calculate how many static examples to include in the retrieval pool
         num_static_needed = max(0, TARGET_TOTAL - total_evolution)
-        
-        # Format static examples if needed
-        # NOTE: Static examples are in the system message; stripping is optional
-        # and controlled by config.strip_static_examples_after (CLI: --strip-static-examples-after N).
-        # This dynamic injection is disabled to avoid duplication.
+        strip_after = getattr(self.config, "strip_static_examples_after", None)
+        # Only add seed examples to the pool when they are stripped from the system prompt:
+        # strip_static_examples_after must be set and evolution_round >= that value.
+        # By default (strip_after is None) never add seed examples to the pool.
+        add_static_to_pool = (
+            strip_after is not None
+            and isinstance(strip_after, int)
+            and strip_after >= 1
+            and evolution_round >= strip_after
+            and static_examples
+            and num_static_needed > 0
+        )
         static_examples_str = ""
-        # if static_examples and num_static_needed > 0:
-        #     static_examples_to_include = static_examples[:num_static_needed]
-        #     static_examples_str = "\n\n## Static Examples (Seed)\n\n"
-        #     for i, example in enumerate(static_examples_to_include, 1):
-        #         static_examples_str += f"### Seed Example {i}\n{example}\n\n---\n\n"
+        if add_static_to_pool:
+            static_examples_to_include = static_examples[:num_static_needed]
+            static_examples_str = "\n\n## Static Examples (Seed)\n\n"
+            for i, example in enumerate(static_examples_to_include, 1):
+                static_examples_str += f"### Seed Example {i}\n{example}\n\n---\n\n"
 
         # Format top programs - exactly 1 for 1:1:1 distribution
         top_programs_str = ""
@@ -431,12 +453,12 @@ class PromptSampler:
                 inspirations_to_include, language, feature_dimensions
             )
 
-        # Combine into full history
-        # Note: static examples are in system message; stripping is configurable via strip_static_examples_after.
+        # Combine into full history (static_examples_section only when strip_after and round >= strip_after)
         return history_template.format(
             previous_attempts=previous_attempts_str.strip(),
             top_programs=combined_programs_str.strip(),
             inspirations_section=inspirations_section_str,
+            static_examples_section=static_examples_str.strip(),
         )
 
     def _format_inspirations_section(
