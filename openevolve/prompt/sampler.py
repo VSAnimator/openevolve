@@ -108,9 +108,9 @@ class PromptSampler:
             if system_message in self.template_manager.templates:
                 system_message = self.template_manager.get_template(system_message)
         
-        # Strip static examples from system message after iteration 3
-        # Keep examples for iterations 1-3, remove for iteration 4+
-        if evolution_round >= 4:
+        # Strip static examples from system message only when explicitly configured
+        strip_after = getattr(self.config, 'strip_static_examples_after', None)
+        if strip_after is not None and evolution_round >= strip_after:
             import re
             # Remove the IN-CONTEXT EXAMPLES section
             system_message = re.sub(
@@ -342,9 +342,9 @@ class PromptSampler:
         num_static_needed = max(0, TARGET_TOTAL - total_evolution)
         
         # Format static examples if needed
-        # NOTE: Static examples are now handled at the system message level
-        # (included for iterations 1-3, stripped for iteration 4+)
-        # This dynamic injection is disabled to avoid duplication
+        # NOTE: Static examples are in the system message; stripping is optional
+        # and controlled by config.strip_static_examples_after (CLI: --strip-static-examples-after N).
+        # This dynamic injection is disabled to avoid duplication.
         static_examples_str = ""
         # if static_examples and num_static_needed > 0:
         #     static_examples_to_include = static_examples[:num_static_needed]
@@ -432,7 +432,7 @@ class PromptSampler:
             )
 
         # Combine into full history
-        # Note: static examples are now handled at system message level (iterations 1-3 only)
+        # Note: static examples are in system message; stripping is configurable via strip_static_examples_after.
         return history_template.format(
             previous_attempts=previous_attempts_str.strip(),
             top_programs=combined_programs_str.strip(),

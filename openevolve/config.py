@@ -273,6 +273,9 @@ class PromptConfig:
         None  # Deprecated: use suggest_simplification_after_chars
     )
 
+    # Static examples: if set, strip IN-CONTEXT EXAMPLES from system message for iterations >= this value
+    strip_static_examples_after: Optional[int] = None
+
 
 @dataclass
 class DatabaseConfig:
